@@ -1,0 +1,26 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - k8s/sre-api.yaml
+  - k8s/network-policy.yaml
+
+generatorOptions:
+  disableNameSuffixHash: true
+
+# Runbooks are mounted into the pod so /api/runbooks can serve and match them.
+configMapGenerator:
+  - name: sre-runbooks
+    namespace: sre-tools
+    files:
+      - runbooks/WebAppDown.md
+      - runbooks/WebAppSLOBreach.md
+      - runbooks/WebAppSlowResponse.md
+      - runbooks/WebAppCertExpiry.md
+      - runbooks/PodStuckTerminating.md
+      - runbooks/PodOOMKilled.md
+      - runbooks/PodCrashLoopBackOff.md
+      - runbooks/NodeNotReady.md
+      - runbooks/PersistentVolumeClaimPending.md
+      - runbooks/IngressNotWorking.md
+      - runbooks/MetricsIngestionStalled.md

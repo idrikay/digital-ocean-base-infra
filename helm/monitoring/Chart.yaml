@@ -1,0 +1,10 @@
+apiVersion: v2
+name: monitoring
+description: Grafana (via kube-prometheus-stack) plus standalone Prometheus, VictoriaMetrics, vmalert, Alertmanager and Blackbox Exporter
+type: application
+version: 0.1.0
+
+dependencies:
+  - name: kube-prometheus-stack
+    version: "~82.10.5"
+    repository: https://prometheus-community.github.io/helm-charts

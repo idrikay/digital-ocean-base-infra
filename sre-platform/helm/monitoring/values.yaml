@@ -1,0 +1,81 @@
+# Architecture note:
+# kube-prometheus-stack is used here ONLY for Grafana and node-exporter.
+# Prometheus, Alertmanager, VictoriaMetrics, vmalert and kube-state-metrics are
+# deployed as standalone workloads via kustomize (see kustomization.yaml and
+# exporters/kube-state-metrics/), so the operator-managed components are disabled.
+kube-prometheus-stack:
+  prometheusOperator:
+    enabled: false
+  prometheus:
+    enabled: false
+  alertmanager:
+    enabled: false
+  kubeStateMetrics:
+    enabled: false
+  nodeExporter:
+    enabled: true
+
+  grafana:
+    defaultDashboardsEnabled: false
+
+    datasources:
+      datasources.yaml:
+        apiVersion: 1
+        datasources:
+          - name: VictoriaMetrics
+            type: prometheus
+            url: http://victoria-metrics:8428
+            isDefault: true
+            access: proxy
+          - name: Prometheus
+            type: prometheus
+            url: http://prometheus-server:9090
+            isDefault: false
+            access: proxy
+
+    admin:
+      existingSecret: grafana-credentials
+      userKey: admin-user
+      passwordKey: admin-password
+
+    service:
+      port: 8080
+      targetPort: 3000
+
+    # Dashboards are shipped as ConfigMaps labelled grafana_dashboard=1
+    # (see scripts/deploy-dashboards.sh) and picked up by the sidecar.
+    sidecar:
+      dashboards:
+        enabled: true
+        label: grafana_dashboard
+        labelValue: "1"
+        searchNamespace: ALL
+        folder: /tmp/dashboards
+        provider:
+          foldersFromFilesStructure: true
+
+    persistence:
+      enabled: true
+      storageClassName: do-block-storage
+      size: 5Gi
+
+    resources:
+      requests:
+        memory: 256Mi
+        cpu: 100m
+      limits:
+        memory: 768Mi
+        cpu: 400m
+
+    # "example.com" is replaced with the BASE_DOMAIN repo variable at deploy time.
+    ingress:
+      enabled: true
+      ingressClassName: nginx
+      annotations:
+        cert-manager.io/cluster-issuer: letsencrypt-prod
+      hosts:
+        - grafana.example.com
+      tls:
+        - secretName: grafana-tls
+          hosts:
+            - grafana.example.com

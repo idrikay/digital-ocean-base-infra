@@ -1,0 +1,99 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  PROMETHEUS_VERSION: "3.1.0"
+  KUBECONFORM_VERSION: "0.6.7"
+
+jobs:
+  python:
+    name: SRE API — lint & test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sre-api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: sre-api/requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: pytest -q
+
+  terraform:
+    name: Terraform — fmt & validate
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: terraform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate
+
+  kubernetes:
+    name: Helm, Kustomize & schema validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+
+      - name: Install kubeconform
+        run: |
+          curl -sSL "https://github.com/yannh/kubeconform/releases/download/v${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" \
+            | tar -xz -C /usr/local/bin kubeconform
+
+      - name: Helm lint
+        run: |
+          helm lint helm/infrastructure --set certManager.email=ci@example.com
+          helm lint helm/webapp
+          helm dependency build helm/monitoring
+          helm lint helm/monitoring
+
+      - name: Render manifests
+        run: |
+          mkdir -p rendered
+          helm template infrastructure helm/infrastructure --set certManager.email=ci@example.com > rendered/infrastructure.yaml
+          helm template webapp helm/webapp --namespace apps > rendered/webapp.yaml
+          kubectl kustomize helm/monitoring > rendered/monitoring.yaml
+          kubectl kustomize helm/monitoring/exporters/kube-state-metrics > rendered/kube-state-metrics.yaml
+          kubectl kustomize sre-api > rendered/sre-api.yaml
+          cp helm/monitoring/blackbox.yaml rendered/blackbox.yaml
+
+      - name: Validate against Kubernetes schemas
+        # CRDs (cert-manager ClusterIssuer) are skipped — no schema bundled.
+        run: kubeconform -strict -summary -ignore-missing-schemas rendered/*.yaml
+
+  monitoring-config:
+    name: Prometheus rules & config
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install promtool
+        run: |
+          curl -sSL "https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/prometheus-${PROMETHEUS_VERSION}.linux-amd64.tar.gz" \
+            | tar -xz --strip-components=1 -C /usr/local/bin "prometheus-${PROMETHEUS_VERSION}.linux-amd64/promtool"
+      - run: promtool check rules helm/monitoring/rules/prometheus-rules.yaml
+      - run: promtool check config --syntax-only helm/monitoring/config/prometheus.yml
+      - name: Dashboards are valid JSON
+        run: for f in dashboards/*.json; do jq empty "$f" || exit 1; done
+
+  shell:
+    name: ShellCheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck scripts/*.sh optional/vault/scripts/*.sh

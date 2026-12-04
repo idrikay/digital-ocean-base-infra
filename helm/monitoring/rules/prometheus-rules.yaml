@@ -1,0 +1,191 @@
+# Evaluated by vmalert against VictoriaMetrics (long-term storage).
+# runbook_url "OWNER/REPO" is replaced with github.repository at deploy time.
+groups:
+
+  # ── Availability SLO ─────────────────────────────────────────
+  - name: webapp.availability
+    interval: 1m
+    rules:
+
+      - record: job:probe_success:rate1h
+        expr: |
+          avg_over_time(probe_success{job="webapp"}[1h])
+
+      - record: job:probe_success:rate24h
+        expr: |
+          avg_over_time(probe_success{job="webapp"}[24h])
+
+      - record: job:probe_success:rate30d
+        expr: |
+          avg_over_time(probe_success{job="webapp"}[30d])
+
+      - record: job:probe_success:rate6h
+        expr: |
+          avg_over_time(probe_success{job="webapp"}[6h])
+
+      - record: job:probe_success:rate3d
+        expr: |
+          avg_over_time(probe_success{job="webapp"}[3d])
+
+  # ── Latency SLO ───────────────────────────────────────────────
+  - name: webapp.latency
+    interval: 1m
+    rules:
+
+      - record: job:probe_duration_under2s:rate1h
+        expr: |
+          avg_over_time(
+            (probe_duration_seconds{job="webapp"} < bool 2)[1h:]
+          )
+
+      - record: job:probe_duration_under2s:rate24h
+        expr: |
+          avg_over_time(
+            (probe_duration_seconds{job="webapp"} < bool 2)[24h:]
+          )
+
+      - record: job:probe_duration_under2s:rate30d
+        expr: |
+          avg_over_time(
+            (probe_duration_seconds{job="webapp"} < bool 2)[30d:]
+          )
+
+  # ── Alerting rules ────────────────────────────────────────────
+  - name: webapp.alerts
+    rules:
+
+      - alert: WebAppDown
+        expr: probe_success{job="webapp"} == 0
+        for: 10m
+        labels:
+          severity: critical
+          channel: warning
+        annotations:
+          summary: "WebApp is down"
+          description: "probe_success has been 0 for 10 minutes"
+          runbook_url: "https://github.com/OWNER/REPO/blob/main/sre-api/runbooks/WebAppDown.md"
+
+      - alert: WebAppSLOBreach
+        expr: job:probe_success:rate1h{job="webapp"} < 0.99
+        for: 5m
+        labels:
+          severity: warning
+          channel: warning
+        annotations:
+          summary: "WebApp 1h availability below 99% SLO"
+          description: "1h availability is {{ $value | humanizePercentage }}"
+          runbook_url: "https://github.com/OWNER/REPO/blob/main/sre-api/runbooks/WebAppSLOBreach.md"
+
+      - alert: WebAppSlowResponse
+        expr: probe_duration_seconds{job="webapp"} > 3
+        for: 15m
+        labels:
+          severity: warning
+          channel: warning
+        annotations:
+          summary: "WebApp responding slowly"
+          description: "Response time is {{ $value }}s (threshold: 3s)"
+          runbook_url: "https://github.com/OWNER/REPO/blob/main/sre-api/runbooks/WebAppSlowResponse.md"
+
+      # Multi-window burn rate (Google SRE Book approach)
+      # Fast burn: both 1h AND 6h windows burning > 14.4x — exhausts budget in < 2h
+      - alert: WebAppFastBurn
+        expr: |
+          (
+            (1 - job:probe_success:rate1h{job="webapp"}) / (1 - 0.99) > 14.4
+          )
+          and
+          (
+            (1 - job:probe_success:rate6h{job="webapp"}) / (1 - 0.99) > 14.4
+          )
+        for: 2m
+        labels:
+          severity: critical
+          channel: warning
+        annotations:
+          summary: "SLO error budget burning too fast (1h + 6h windows)"
+          description: "Both 1h and 6h burn rates exceed 14.4x. Budget exhausted in < 2h."
+          runbook_url: "https://github.com/OWNER/REPO/blob/main/sre-api/runbooks/WebAppSLOBreach.md"
+
+      # Medium burn: both 6h AND 3d windows burning > 6x — exhausts budget in < 5 days
+      - alert: WebAppSlowBurn
+        expr: |
+          (
+            (1 - job:probe_success:rate6h{job="webapp"}) / (1 - 0.99) > 6
+          )
+          and
+          (
+            (1 - job:probe_success:rate3d{job="webapp"}) / (1 - 0.99) > 6
+          )
+        for: 15m
+        labels:
+          severity: warning
+          channel: warning
+        annotations:
+          summary: "SLO error budget slow burn (6h + 3d windows)"
+          description: "Both 6h and 3d burn rates exceed 6x. Budget exhausted in < 5 days."
+          runbook_url: "https://github.com/OWNER/REPO/blob/main/sre-api/runbooks/WebAppSLOBreach.md"
+
+      - alert: WebAppLatencySLOBreach
+        expr: job:probe_duration_under2s:rate1h{job="webapp"} < 0.95
+        for: 5m
+        labels:
+          severity: warning
+          channel: warning
+        annotations:
+          summary: "Latency SLO breach — less than 95% of probes under 2s"
+          description: "1h latency compliance is {{ $value | humanizePercentage }}"
+          runbook_url: "https://github.com/OWNER/REPO/blob/main/sre-api/runbooks/WebAppSlowResponse.md"
+
+      - alert: WebAppCertExpiringSoon
+        expr: |
+          probe_ssl_earliest_cert_expiry{job="webapp"}
+          - time() < 86400 * 14
+        for: 1h
+        labels:
+          severity: warning
+          channel: warning
+        annotations:
+          summary: "SSL certificate expiring in less than 14 days"
+          description: "Certificate expires in {{ $value | humanizeDuration }}"
+          runbook_url: "https://github.com/OWNER/REPO/blob/main/sre-api/runbooks/WebAppCertExpiry.md"
+
+      - alert: WebAppCertCritical
+        expr: |
+          probe_ssl_earliest_cert_expiry{job="webapp"}
+          - time() < 86400 * 3
+        for: 1h
+        labels:
+          severity: critical
+          channel: warning
+        annotations:
+          summary: "SSL certificate expiring in less than 3 days"
+          description: "Certificate expires in {{ $value | humanizeDuration }}"
+          runbook_url: "https://github.com/OWNER/REPO/blob/main/sre-api/runbooks/WebAppCertExpiry.md"
+
+  # ── Meta-monitoring ───────────────────────────────────────────
+  - name: meta
+    rules:
+
+      # Always firing. Routed to an external heartbeat monitor (see
+      # alertmanager.yaml); if vmalert, VictoriaMetrics or Alertmanager dies,
+      # the pings stop and the external service raises the alarm.
+      - alert: Watchdog
+        expr: vector(1)
+        labels:
+          severity: none
+        annotations:
+          summary: "Dead man's switch — this alert should always be firing"
+          description: "If the heartbeat monitor stops receiving this alert, the alerting pipeline is broken."
+
+      # Watchdog alone can't see a dead Prometheus: vmalert and Alertmanager keep
+      # working while no new samples arrive. This catches the ingestion side.
+      - alert: MetricsIngestionStalled
+        expr: absent_over_time(up[10m])
+        labels:
+          severity: critical
+          channel: warning
+        annotations:
+          summary: "No metrics ingested for 10 minutes"
+          description: "VictoriaMetrics has received no `up` samples for 10m — Prometheus is down or remote_write is failing."
+          runbook_url: "https://github.com/OWNER/REPO/blob/main/sre-api/runbooks/MetricsIngestionStalled.md"

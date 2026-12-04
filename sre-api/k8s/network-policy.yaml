@@ -1,0 +1,23 @@
+# Only Alertmanager (monitoring namespace) and the SRE API itself may reach it.
+# The agent calls its own endpoints through the Service, so same-namespace
+# traffic must be allowed too.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sre-api-ingress
+  namespace: sre-tools
+spec:
+  podSelector:
+    matchLabels:
+      app: sre-api
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector: {}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - protocol: TCP
+          port: 8000

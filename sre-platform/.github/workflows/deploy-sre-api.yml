@@ -1,0 +1,108 @@
+name: Deploy SRE API
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "sre-api/**"
+      - ".github/workflows/deploy-sre-api.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-sre-api
+  cancel-in-progress: false
+
+env:
+  CLUSTER_NAME: ${{ vars.CLUSTER_NAME || 'sre-platform' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sre-api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: sre-api/requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check . && ruff format --check .
+      - run: pytest -q
+
+  build-and-push:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.image.outputs.ref }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute image reference
+        id: image
+        run: |
+          # GHCR requires lowercase repository names
+          repo="$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')"
+          echo "name=ghcr.io/${repo}/sre-api" >> "$GITHUB_OUTPUT"
+          echo "ref=ghcr.io/${repo}/sre-api:${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: ./sre-api
+          push: true
+          tags: |
+            ${{ steps.image.outputs.ref }}
+            ${{ steps.image.outputs.name }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: digitalocean/action-doctl@v2
+        with:
+          token: ${{ secrets.DO_TOKEN }}
+
+      - name: Fetch kubeconfig
+        run: doctl kubernetes cluster kubeconfig save --expiry-seconds 900 "$CLUSTER_NAME"
+
+      - name: Application secrets
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GRAFANA_API_KEY: ${{ secrets.GRAFANA_API_KEY }}
+        run: |
+          kubectl create namespace sre-tools --dry-run=client -o yaml | kubectl apply -f -
+          kubectl create secret generic sre-api-secrets \
+            --namespace sre-tools \
+            --from-literal=anthropic-api-key="$ANTHROPIC_API_KEY" \
+            --from-literal=telegram-bot-token="$TELEGRAM_BOT_TOKEN" \
+            --from-literal=telegram-chat-id="$TELEGRAM_CHAT_ID" \
+            --from-literal=grafana-api-key="$GRAFANA_API_KEY" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Apply manifests and roll out the new image
+        env:
+          IMAGE: ${{ needs.build-and-push.outputs.image }}
+        run: |
+          # Pin the immutable SHA tag in the manifest so a single apply rolls it out
+          sed -i "s|ghcr.io/OWNER/REPO/sre-api:latest|$IMAGE|" sre-api/k8s/sre-api.yaml
+          kubectl apply -k sre-api/
+          kubectl -n sre-tools rollout status deployment/sre-api --timeout=180s

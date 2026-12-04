@@ -1,0 +1,235 @@
+name: Deploy platform
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "terraform/**"
+      - "helm/**"
+      - "dashboards/**"
+      - "scripts/**"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+    inputs:
+      destroy:
+        description: "Destroy infrastructure instead of deploying"
+        required: false
+        default: "false"
+        type: choice
+        options: ["false", "true"]
+
+concurrency:
+  group: deploy-platform
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CLUSTER_NAME: ${{ vars.CLUSTER_NAME || 'sre-platform' }}
+  BASE_DOMAIN: ${{ vars.BASE_DOMAIN }}
+  # Chart versions — bump deliberately
+  INGRESS_NGINX_VERSION: "4.11.3"
+  CERT_MANAGER_VERSION: "1.16.2"
+  METRICS_SERVER_VERSION: "3.13.0"
+  TRIVY_OPERATOR_VERSION: "0.27.0"
+
+jobs:
+  # ── 1. Cluster ────────────────────────────────────────────────────────
+  terraform:
+    if: github.event.inputs.destroy != 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: terraform
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.SPACES_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.SPACES_SECRET_ACCESS_KEY }}
+      TF_VAR_do_token: ${{ secrets.DO_TOKEN }}
+      TF_VAR_cluster_name: ${{ vars.CLUSTER_NAME || 'sre-platform' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+
+      - name: Terraform init
+        run: terraform init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+
+      - name: Terraform plan
+        run: terraform plan -input=false -out=tfplan
+
+      - name: Terraform apply
+        run: terraform apply -input=false tfplan
+
+  # ── 2. Cluster add-ons + baseline + app ───────────────────────────────
+  deploy-infrastructure:
+    needs: terraform
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: digitalocean/action-doctl@3cb3953159719656269e044e0e24ca16dd2a690f # v2.5.2
+        with:
+          token: ${{ secrets.DO_TOKEN }}
+
+      - name: Fetch kubeconfig
+        run: doctl kubernetes cluster kubeconfig save --expiry-seconds 1800 "$CLUSTER_NAME"
+
+      - name: Add Helm repositories
+        run: |
+          helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
+          helm repo add jetstack https://charts.jetstack.io
+          helm repo add metrics-server https://kubernetes-sigs.github.io/metrics-server/
+          helm repo update
+
+      - name: ingress-nginx
+        run: |
+          helm upgrade --install ingress-nginx ingress-nginx/ingress-nginx \
+            --version "$INGRESS_NGINX_VERSION" \
+            --namespace ingress-nginx --create-namespace \
+            --set controller.service.type=LoadBalancer \
+            --set controller.metrics.enabled=true \
+            --wait
+
+      - name: cert-manager
+        run: |
+          helm upgrade --install cert-manager jetstack/cert-manager \
+            --version "$CERT_MANAGER_VERSION" \
+            --namespace cert-manager --create-namespace \
+            --set crds.enabled=true \
+            --wait
+
+      - name: metrics-server
+        run: |
+          helm upgrade --install metrics-server metrics-server/metrics-server \
+            --version "$METRICS_SERVER_VERSION" \
+            --namespace kube-system \
+            --wait
+
+      - name: Cluster baseline (namespaces, ClusterIssuer, NetworkPolicies)
+        env:
+          CERT_EMAIL: ${{ secrets.CERT_EMAIL }}
+        run: |
+          helm upgrade --install infrastructure helm/infrastructure \
+            --namespace kube-system \
+            --set certManager.email="$CERT_EMAIL" \
+            --wait
+
+      - name: Web app
+        if: env.BASE_DOMAIN != ''
+        run: |
+          helm upgrade --install webapp helm/webapp \
+            --namespace apps \
+            --set ingress.host="app.$BASE_DOMAIN" \
+            --wait
+
+  # ── 3. Observability ──────────────────────────────────────────────────
+  deploy-monitoring:
+    needs: deploy-infrastructure
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: digitalocean/action-doctl@3cb3953159719656269e044e0e24ca16dd2a690f # v2.5.2
+        with:
+          token: ${{ secrets.DO_TOKEN }}
+
+      - name: Fetch kubeconfig
+        run: doctl kubernetes cluster kubeconfig save --expiry-seconds 1800 "$CLUSTER_NAME"
+
+      - name: Grafana admin secret
+        env:
+          GRAFANA_ADMIN_PASSWORD: ${{ secrets.GRAFANA_ADMIN_PASSWORD }}
+        run: |
+          kubectl create secret generic grafana-credentials \
+            --namespace monitoring \
+            --from-literal=admin-user=admin \
+            --from-literal=admin-password="$GRAFANA_ADMIN_PASSWORD" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Trivy operator
+        run: |
+          helm repo add aqua https://aquasecurity.github.io/helm-charts/
+          helm repo update
+          helm upgrade --install trivy-operator aqua/trivy-operator \
+            --version "$TRIVY_OPERATOR_VERSION" \
+            --namespace monitoring \
+            --set trivy.ignoreUnfixed=true \
+            --wait
+
+      - name: Alertmanager secrets
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          WEBHOOK_TOKEN: ${{ secrets.ALERTMANAGER_WEBHOOK_TOKEN }}
+          HEARTBEAT_URL: ${{ secrets.HEARTBEAT_URL }}
+        run: |
+          # Mounted into Alertmanager as files (bot_token_file, credentials_file,
+          # url_file), so no credential ever lands in the alertmanager ConfigMap.
+          kubectl create secret generic alertmanager-secrets \
+            --namespace monitoring \
+            --from-literal=telegram-bot-token="$TELEGRAM_BOT_TOKEN" \
+            --from-literal=webhook-token="$WEBHOOK_TOKEN" \
+            --from-literal=heartbeat-url="$HEARTBEAT_URL" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Render environment-specific config
+        working-directory: helm/monitoring
+        env:
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          REPO: ${{ github.repository }}
+        run: |
+          # Non-secret, environment-specific values only — credentials live in Secrets above.
+          sed -i "s|TELEGRAM_CHAT_ID_PLACEHOLDER|$TELEGRAM_CHAT_ID|g" config/alertmanager.yaml
+          sed -i "s|OWNER/REPO|$REPO|g" rules/prometheus-rules.yaml
+          if [ -n "$BASE_DOMAIN" ]; then
+            sed -i "s|example\.com|$BASE_DOMAIN|g" config/prometheus.yml values.yaml
+          fi
+
+      - name: Prometheus, VictoriaMetrics, vmalert, Alertmanager, Blackbox
+        working-directory: helm/monitoring
+        run: |
+          kubectl apply -f blackbox.yaml
+          kubectl apply -k .
+          kubectl apply -k exporters/kube-state-metrics
+          # ConfigMaps don't trigger rollouts — restart so config changes take effect
+          kubectl -n monitoring rollout restart deployment/prometheus-server deployment/alertmanager deployment/vmalert
+
+      - name: Grafana (kube-prometheus-stack)
+        working-directory: helm/monitoring
+        run: |
+          helm dependency update
+          helm upgrade --install monitoring . --namespace monitoring --timeout 10m --wait
+
+      - name: Grafana dashboards
+        run: ./scripts/deploy-dashboards.sh monitoring dashboards
+
+  # ── Teardown ──────────────────────────────────────────────────────────
+  destroy:
+    if: github.event.inputs.destroy == 'true'
+    runs-on: ubuntu-latest
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.SPACES_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.SPACES_SECRET_ACCESS_KEY }}
+      TF_VAR_do_token: ${{ secrets.DO_TOKEN }}
+      TF_VAR_cluster_name: ${{ vars.CLUSTER_NAME || 'sre-platform' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+
+      - uses: digitalocean/action-doctl@3cb3953159719656269e044e0e24ca16dd2a690f # v2.5.2
+        with:
+          token: ${{ secrets.DO_TOKEN }}
+
+      # Load balancers and block-storage volumes are created by Kubernetes, not
+      # Terraform. Remove them first or they are orphaned (and keep billing).
+      - name: Release cloud resources owned by Kubernetes
+        continue-on-error: true
+        run: |
+          doctl kubernetes cluster kubeconfig save --expiry-seconds 900 "$CLUSTER_NAME"
+          helm uninstall ingress-nginx -n ingress-nginx --wait || true
+          kubectl delete pvc --all --all-namespaces --wait=true --timeout=5m || true
+
+      - name: Terraform destroy
+        working-directory: terraform
+        run: |
+          terraform init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+          terraform destroy -input=false -auto-approve

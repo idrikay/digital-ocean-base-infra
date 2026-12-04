@@ -1,0 +1,26 @@
+# Namespaces owned by this chart. They are annotated with
+# helm.sh/resource-policy: keep so `helm uninstall` never deletes workloads.
+#
+# podSecurity is the Pod Security Admission level enforced in each namespace.
+# Every namespace also warns and audits against "restricted".
+namespaces:
+  - name: apps
+    podSecurity: restricted
+  - name: sre-tools
+    podSecurity: restricted
+  # node-exporter needs hostNetwork, hostPID and hostPath mounts to read node
+  # metrics, which no level below "privileged" allows. Workloads here are
+  # limited to the monitoring stack itself.
+  - name: monitoring
+    podSecurity: privileged
+
+certManager:
+  # Let's Encrypt registration email — set at install time:
+  #   --set certManager.email=you@example.com
+  email: ""
+  issuerName: letsencrypt-prod
+  server: https://acme-v02.api.letsencrypt.org/directory
+
+networkPolicies:
+  enabled: true
+  ingressNamespace: ingress-nginx

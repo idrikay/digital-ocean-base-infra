@@ -1,0 +1,8 @@
+# Copy to terraform.tfvars (gitignored) and adjust.
+# do_token is best supplied via the TF_VAR_do_token environment variable.
+cluster_name       = "sre-platform"
+region             = "nyc1"
+k8s_version_prefix = "1.33."
+node_size          = "s-2vcpu-4gb"
+min_nodes          = 1
+max_nodes          = 2

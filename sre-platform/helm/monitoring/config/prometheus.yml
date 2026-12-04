@@ -1,0 +1,139 @@
+global:
+  scrape_interval: 30s
+remote_write:
+  - url: http://victoria-metrics.monitoring.svc.cluster.local:8428/api/v1/write
+    queue_config:
+      max_samples_per_send: 10000
+      max_shards: 3
+# Recording/alerting rules are evaluated by vmalert against VictoriaMetrics
+# (see workloads/vmalert-workload.yaml). Prometheus only keeps a short local
+# TSDB, so it cannot evaluate the 6h/24h/3d/30d SLO windows itself.
+
+scrape_configs:
+- job_name: 'kube-state-metrics'
+  static_configs:
+  - targets: ['kube-state-metrics.kube-system.svc.cluster.local:8080']
+
+- job_name: 'Kubelet'
+  scheme: https
+  tls_config:
+    ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+    insecure_skip_verify: true
+  bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+  kubernetes_sd_configs:
+  - role: node
+  relabel_configs:
+  - action: labelmap
+    regex: __meta_kubernetes_node_label_(.+)
+  - target_label: __address__
+    replacement: kubernetes.default.svc.cluster.local:443
+  - source_labels: [__meta_kubernetes_node_name]
+    regex: (.+)
+    target_label: __metrics_path__
+    replacement: /api/v1/nodes/${1}/proxy/metrics
+
+- job_name: 'Cadvisor'
+  scheme: https
+  tls_config:
+    ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+    insecure_skip_verify: true
+  bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+  kubernetes_sd_configs:
+  - role: node
+  relabel_configs:
+  - action: labelmap
+    regex: __meta_kubernetes_node_label_(.+)
+  - target_label: __address__
+    replacement: kubernetes.default.svc.cluster.local:443
+  - source_labels: [__meta_kubernetes_node_name]
+    regex: (.+)
+    target_label: __metrics_path__
+    replacement: /api/v1/nodes/${1}/proxy/metrics/cadvisor
+
+- job_name: 'All-metrics-port'
+  scheme: http
+  kubernetes_sd_configs:
+  - role: pod
+  relabel_configs:
+  - source_labels: [__meta_kubernetes_pod_container_port_name]
+    action: keep
+    regex: metrics
+
+- job_name: 'Exporters'
+  scheme: http
+  kubernetes_sd_configs:
+  - role: pod
+  relabel_configs:
+  - source_labels: [__meta_kubernetes_pod_container_name]
+    action: keep
+    regex: .*-exporter
+
+- job_name: 'Node-exporter'
+  kubernetes_sd_configs:
+    - role: endpoints
+  relabel_configs:
+  - source_labels: [__meta_kubernetes_endpoints_name]
+    regex: 'node-exporter'
+    action: keep
+
+# ── Third-party dependencies — low frequency ─────────────────────
+# Tracks availability of external services the app depends on.
+- job_name: 'blackbox-external-dependencies'
+  scrape_interval: 15m
+  metrics_path: /probe
+  params:
+    module: [http_2xx]
+  static_configs:
+    - targets:
+        - https://api.github.com
+        - https://status.digitalocean.com
+        - https://acme-v02.api.letsencrypt.org/directory
+      labels:
+        group: external-dependencies
+  relabel_configs:
+    - source_labels: [__address__]
+      target_label: __param_target
+    - source_labels: [__param_target]
+      target_label: instance
+    - target_label: __address__
+      replacement: prometheus-blackbox-exporter:9115
+
+# ── Primary web app — SLO source ─────────────────────────────────
+# The hostname is substituted at deploy time from the BASE_DOMAIN repo variable.
+- job_name: 'blackbox-webapp'
+  scrape_interval: 1m
+  metrics_path: /probe
+  params:
+    module: [http_2xx_3xx]
+  static_configs:
+    - targets:
+        - https://app.example.com
+  relabel_configs:
+    - source_labels: [__address__]
+      target_label: __param_target
+    - source_labels: [__param_target]
+      target_label: instance
+    - target_label: __address__
+      replacement: prometheus-blackbox-exporter:9115
+    - target_label: job
+      replacement: webapp
+
+# ── Internal services ─────────────────────────────────────────────
+- job_name: 'blackbox-internal'
+  scrape_interval: 1m
+  metrics_path: /probe
+  params:
+    module: [http_2xx]
+  static_configs:
+    - targets:
+        - http://monitoring-grafana.monitoring:8080
+        - http://prometheus-server.monitoring:9090
+      labels:
+        job: internal
+  relabel_configs:
+    - source_labels: [__address__]
+      target_label: __param_target
+    - source_labels: [__param_target]
+      target_label: instance
+    - target_label: __address__
+      replacement: prometheus-blackbox-exporter:9115

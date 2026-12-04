@@ -1,0 +1,53 @@
+{{- if .Values.networkPolicies.enabled }}
+{{- $ingressNs := .Values.networkPolicies.ingressNamespace }}
+# apps: deny all ingress by default, then allow the ingress controller
+# (user traffic) and the monitoring namespace (blackbox probes / scraping).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: apps
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-and-monitoring
+  namespace: apps
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $ingressNs }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+---
+# monitoring: allow intra-namespace traffic, Grafana via the ingress
+# controller, and the SRE API (queries VictoriaMetrics / Alertmanager).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: monitoring-ingress
+  namespace: monitoring
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector: {}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $ingressNs }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: sre-tools
+{{- end }}

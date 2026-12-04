@@ -1,0 +1,47 @@
+# ── Terraform ────────────────────────────────────────────
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+*tfplan*
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+
+# ── Secrets ──────────────────────────────────────────────
+vault-keys.json
+.env
+.env.*
+!.env.example
+kubeconfig*
+*.pem
+*.key
+
+# ── Helm ─────────────────────────────────────────────────
+helm/**/charts/*.tgz
+rendered/
+
+# ── Python ───────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ── Editors / OS ─────────────────────────────────────────
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+.data/

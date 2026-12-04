@@ -1,0 +1,79 @@
+# vmalert evaluates recording + alerting rules against VictoriaMetrics,
+# which holds 12 months of data. This is what makes the 30d SLO windows real:
+# Prometheus itself only retains 2h locally and remote-writes everything to VM.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vmalert
+  namespace: monitoring
+  labels:
+    app: vmalert
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: vmalert
+  template:
+    metadata:
+      labels:
+        app: vmalert
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+      containers:
+        - name: vmalert
+          image: victoriametrics/vmalert:v1.99.0
+          args:
+            - -rule=/etc/rules/prometheus-rules.yaml
+            - -datasource.url=http://victoria-metrics:8428
+            # Write recording-rule results and alert state back to VM
+            - -remoteWrite.url=http://victoria-metrics:8428
+            - -remoteRead.url=http://victoria-metrics:8428
+            - -notifier.url=http://alertmanager:9093
+            - -evaluationInterval=1m
+            - -external.url=http://vmalert.monitoring:8880
+          ports:
+            - name: http
+              containerPort: 8880
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: rules
+              mountPath: /etc/rules
+              readOnly: true
+      volumes:
+        - name: rules
+          configMap:
+            name: prometheus-configuration
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vmalert
+  namespace: monitoring
+  labels:
+    app: vmalert
+spec:
+  selector:
+    app: vmalert
+  ports:
+    - name: http
+      port: 8880
+      targetPort: http

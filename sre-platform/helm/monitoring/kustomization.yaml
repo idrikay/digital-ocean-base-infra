@@ -1,0 +1,24 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - workloads/prometheus-workload.yaml
+  - workloads/alertmanager-workload.yaml
+  - workloads/victoriametrics-workload.yaml
+  - workloads/vmalert-workload.yaml
+
+configMapGenerator:
+  - name: prometheus-configuration
+    namespace: monitoring
+    files:
+      - config/prometheus.yml
+      - rules/prometheus-rules.yaml
+  - name: alertmanager-config
+    namespace: monitoring
+    files:
+      - config/alertmanager.yaml
+
+generatorOptions:
+  disableNameSuffixHash: true
+  labels:
+    app.kubernetes.io/part-of: monitoring

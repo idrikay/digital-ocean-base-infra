@@ -1,0 +1,40 @@
+global:
+  resolve_timeout: 5m
+
+templates:
+- '/etc/alertmanager/*.tmpl'
+
+route:
+  receiver: 'warning'
+  group_wait: 30s
+  group_by: ['...']
+  group_interval: 6h
+  repeat_interval: 1d
+
+  routes:
+    - receiver: 'warning'
+      group_wait: 30s
+      repeat_interval: 1d
+      match_re:
+        channel: warning
+      continue: true
+
+receivers:
+- name: 'warning'
+  telegram_configs:
+  - bot_token: 'TELEGRAM_BOT_TOKEN_PLACEHOLDER'
+    chat_id: TELEGRAM_CHAT_ID_PLACEHOLDER
+    parse_mode: 'HTML'
+    send_resolved: true
+    message: |
+      {{ if eq .Status "firing" }}🔴{{ else }}✅{{ end }} <b>{{ .CommonAnnotations.summary }}</b>
+
+      {{ range .Alerts }}
+      📋 {{ .Annotations.description }}
+      {{ if .Annotations.runbook_url }}
+      📖 <a href="{{ .Annotations.runbook_url }}">Runbook</a>
+      {{ end }}
+      {{ end }}
+  webhook_configs:
+  - url: 'http://sre-api.sre-tools:8000/api/agent/investigate'
+    send_resolved: false

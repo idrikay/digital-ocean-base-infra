@@ -1,0 +1,17 @@
+# Namespaces owned by this chart. They are annotated with
+# helm.sh/resource-policy: keep so `helm uninstall` never deletes workloads.
+namespaces:
+  - monitoring
+  - apps
+  - sre-tools
+
+certManager:
+  # Let's Encrypt registration email — set at install time:
+  #   --set certManager.email=you@example.com
+  email: ""
+  issuerName: letsencrypt-prod
+  server: https://acme-v02.api.letsencrypt.org/directory
+
+networkPolicies:
+  enabled: true
+  ingressNamespace: ingress-nginx

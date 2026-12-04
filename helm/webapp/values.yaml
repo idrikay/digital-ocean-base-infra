@@ -1,0 +1,59 @@
+replicaCount: 2
+
+image:
+  # Unprivileged nginx listens on 8080 and runs as UID 101, so it works with
+  # runAsNonRoot + readOnlyRootFilesystem. Swap for your own app image.
+  repository: nginxinc/nginx-unprivileged
+  tag: "1.27-alpine"
+  pullPolicy: IfNotPresent
+
+containerPort: 8080
+
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: true
+  className: nginx
+  clusterIssuer: letsencrypt-prod
+  host: app.example.com
+  tls:
+    enabled: true
+    secretName: webapp-tls
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 200m
+    memory: 128Mi
+
+probes:
+  path: /
+
+env: []
+# - name: API_URL
+#   value: "https://api.example.com"
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 101
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+# Writable paths needed by nginx when the root filesystem is read-only.
+writablePaths:
+  - /tmp
+  - /var/cache/nginx
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
